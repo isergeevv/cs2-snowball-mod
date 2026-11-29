@@ -1,0 +1,13 @@
+// DISABLED TEMPLATE: do not publish, install, or enable without a new instruction.
+// Item 3847728088 is an empty reservation; no assets have been published to it.
+// Once publication is explicitly authorized and verified, set only its new ID.
+// Keep in sync with cfg/multiaddonmanager/multiaddonmanager.cfg on the server.
+mm_extra_addons ""
+mm_client_extra_addons ""
+mm_extra_addons_timeout 60
+mm_addon_connection_timeout 120
+mm_addon_mount_download 1
+mm_cache_clients_with_addons 0
+mm_cache_clients_duration 0
+mm_block_disconnect_messages 0
+mm_addon_debug 0

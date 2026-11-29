@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>Snowball</AssemblyName>
+    <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
+    <CssApiPath Condition="'$(CssApiPath)' == ''">$(MSBuildThisFileDirectory)../../.local/server/game/csgo/addons/counterstrikesharp/api</CssApiPath>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="CounterStrikeSharp.API"><HintPath>$(CssApiPath)/CounterStrikeSharp.API.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Microsoft.Extensions.Logging.Abstractions"><HintPath>$(CssApiPath)/Microsoft.Extensions.Logging.Abstractions.dll</HintPath><Private>false</Private></Reference>
+  </ItemGroup>
+  <Target Name="CheckApi" BeforeTargets="ResolveReferences" Condition="!Exists('$(CssApiPath)/CounterStrikeSharp.API.dll')">
+    <Error Text="CounterStrikeSharp 1.0.379+ API not found. Set CssApiPath to its api directory." />
+  </Target>
+</Project>

@@ -1,0 +1,27 @@
+# Track only Snowball plugin source, mod configuration, and Git/build metadata.
+/*
+!/.gitignore
+!/.gitattributes
+!/Directory.Build.props
+
+!/src/
+/src/*
+!/src/Snowball.Plugin/
+/src/Snowball.Plugin/*
+!/src/Snowball.Plugin/*.cs
+!/src/Snowball.Plugin/*.csproj
+
+!/config/
+/config/*
+!/config/*.cfg
+!/config/*.cfg.example
+!/config/*.json
+
+# Keep credentials, scripts, server/runtime files, and build output excluded.
+.env
+.env.*
+**/scripts/
+**/server/
+**/bin/
+**/obj/
+*.user
