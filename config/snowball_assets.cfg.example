@@ -1,7 +1,7 @@
-// DISABLED TEMPLATE: do not publish, install, or enable without a new instruction.
-// Item 3847728088 is an empty reservation; no assets have been published to it.
-// Once publication is explicitly authorized and verified, set only its new ID.
-// Keep in sync with cfg/multiaddonmanager/multiaddonmanager.cfg on the server.
+// Optional asset-loader template; empty addon lists leave delivery disabled.
+// Published Snowball asset pack: https://steamcommunity.com/sharedfiles/filedetails/?id=3847728088
+// Copy to cfg/multiaddonmanager/multiaddonmanager.cfg and set mm_extra_addons to "3847728088".
+// Select the playable map separately. See README.md for the complete setup.
 mm_extra_addons ""
 mm_client_extra_addons ""
 mm_extra_addons_timeout 60
