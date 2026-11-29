@@ -6,7 +6,6 @@ public sealed class SnowballConfig : BasePluginConfig
 {
     public int Damage { get; set; } = 50;
     public int Health { get; set; } = 100;
-    public float RefillDelay { get; set; } = 0.35f;
     public float Radius { get; set; } = 3;
     public float Lifetime { get; set; } = 5;
     public int RoundSeconds { get; set; } = 120;
@@ -27,7 +26,6 @@ public sealed class SnowballConfig : BasePluginConfig
     {
         if (Damage is < 1 or > 500 || Health is < 1 or > 500 || RoundSeconds is < 15 or > 1800 || MaximumProjectiles is < 1 or > 512)
             throw new InvalidOperationException("Damage/Health must be 1..500, RoundSeconds 15..1800 and MaximumProjectiles 1..512.");
-        Check(RefillDelay, 0.1f, 5, nameof(RefillDelay));
         Check(Radius, 1, 8, nameof(Radius));
         Check(Lifetime, 0.5f, 15, nameof(Lifetime));
         Check(ImpactVolume, 0, 1, nameof(ImpactVolume));

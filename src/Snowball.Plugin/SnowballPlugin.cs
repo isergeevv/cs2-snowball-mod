@@ -19,28 +19,27 @@ namespace Snowball;
 public sealed partial class SnowballPlugin : BasePlugin, IPluginConfig<SnowballConfig>
 {
     public override string ModuleName => "Snowball";
-    public override string ModuleVersion => "1.4.5";
+    public override string ModuleVersion => "1.5.0";
     public override string ModuleAuthor => "Snowball";
     public override string ModuleDescription => "Map-independent snowball team elimination with stock CS2 resources.";
     public SnowballConfig Config { get; set; } = new();
     public const string SnowModel = "models/props/cs_office/snowman_head.vmdl";
+    private const string WeaponName = "weapon_hegrenade";
+    private const string ProjectileName = "hegrenade_projectile";
     private const string DynamicSpawnModel = "characters/models/ctm_sas/ctm_sas.vmdl";
 
     private sealed class PlayerState(uint pawn)
     {
         public uint Pawn = pawn;
-        public double RefillAt;
-        public bool RefillPending;
-        public uint SpentWeapon;
-        public int RefillSequence;
+        public bool Equipped;
         public CBaseModelEntity? Held;
         public uint HeldWeapon;
         public int HeldRevision = -1;
         public string HandStatus = "none";
     }
-    private sealed class NativeSnowball(CDecoyProjectile entity, double expires)
+    private sealed class NativeSnowball(CHEGrenadeProjectile entity, double expires)
     {
-        public readonly CDecoyProjectile Entity = entity;
+        public readonly CHEGrenadeProjectile Entity = entity;
         public readonly uint Raw = entity.EntityHandle.Raw;
         public readonly double Expires = expires;
         public CCSPlayerController? Owner;
@@ -62,7 +61,7 @@ public sealed partial class SnowballPlugin : BasePlugin, IPluginConfig<SnowballC
     private (bool BombTarget, bool BombZone, bool Rescue)? _originalObjectives;
     private bool _ready, _live, _unloaded, _resourcesRegistered;
     private int _epoch, _round, _throws, _hits, _walls, _friendlyBlocks;
-    private int _refillRequests, _ammoRefills, _refillReplacements;
+    private int _weaponsGiven, _nativeReleases, _redraws;
     private double _deadline, _nextHousekeeping;
     private string _lastHit = "none", _lastDeath = "none", _lastSelfTest = "not run";
 
@@ -101,7 +100,11 @@ public sealed partial class SnowballPlugin : BasePlugin, IPluginConfig<SnowballC
         });
         RegisterEventHandler<EventGrenadeThrown>((e, _) =>
         {
-            if (_ready && e.Weapon is "decoy" or "weapon_decoy" && e.Userid is { IsValid: true } p) QueueRefill(p);
+            if (_ready && e.Weapon is "hegrenade" or WeaponName)
+            {
+                _nativeReleases++;
+                if (e.Userid is { IsValid: true } player) QueueRedraw(player);
+            }
             return HookResult.Continue;
         });
         RegisterEventHandler<EventRoundStart>((_, _) =>
@@ -113,7 +116,6 @@ public sealed partial class SnowballPlugin : BasePlugin, IPluginConfig<SnowballC
         RegisterEventHandler<EventRoundFreezeEnd>((_, _) =>
         {
             _live = true; _deadline = Server.CurrentTime + Config.RoundSeconds;
-            Server.PrintToChatAll($" [Snowball] MOUSE1: long throw. MOUSE2: underhand. {Config.Damage} damage per hit. Eliminate the other team!");
             return HookResult.Continue;
         });
         RegisterEventHandler<EventRoundEnd>((_, _) => { _live = false; ClearBalls(); return HookResult.Continue; });
@@ -166,7 +168,7 @@ public sealed partial class SnowballPlugin : BasePlugin, IPluginConfig<SnowballC
         _originalObjectives ??= (_rules.MapHasBombTarget, _rules.MapHasBombZone, _rules.MapHasRescueZone);
         ApplySettings(); DisableObjectives();
         _ready = true;
-        foreach (var entity in Utilities.GetAllEntities().Where(e => e.IsValid && e.DesignerName.StartsWith("weapon_", StringComparison.Ordinal) && e.DesignerName != "weapon_decoy").ToArray()) Remove(entity);
+        foreach (var entity in Utilities.GetAllEntities().Where(e => e.IsValid && e.DesignerName.StartsWith("weapon_", StringComparison.Ordinal) && e.DesignerName != WeaponName).ToArray()) Remove(entity);
         if (!_rules.FreezePeriod && _rules.RoundWinStatus == 0) { _live = true; _deadline = Server.CurrentTime + Config.RoundSeconds; }
         Logger.LogInformation("Snowball ready on {Map}: stock resources={Precached}; round seconds={Seconds}", Server.MapName, _resourcesRegistered, Config.RoundSeconds);
     }
@@ -186,6 +188,9 @@ public sealed partial class SnowballPlugin : BasePlugin, IPluginConfig<SnowballC
         SetCvar("mp_t_default_secondary", ""); SetCvar("mp_ct_default_secondary", "");
         SetCvar("mp_t_default_melee", ""); SetCvar("mp_ct_default_melee", "");
         SetCvar("sv_ignoregrenaderadio", "1");
+        // Native infinite ammo retains the HE carrier; QueueRedraw handles the
+        // engine's empty-hand state when this is the player's only weapon.
+        SetCvar("sv_infinite_ammo", "1");
         SetCvar("mp_t_default_grenades", ""); SetCvar("mp_ct_default_grenades", "");
         SetCvar("mp_free_armor", "0"); SetCvar("mp_friendlyfire", Config.FriendlyFire ? "1" : "0");
         // The plugin owns timeout draws. Give the native timer a one-second margin.
@@ -227,17 +232,17 @@ public sealed partial class SnowballPlugin : BasePlugin, IPluginConfig<SnowballC
         if (!_ready || !entity.IsValid) return;
         var name = entity.DesignerName;
         if (name == "func_bomb_target") { Defer(DisableObjectives); return; }
-        if (name == "decoy_projectile")
+        if (name == ProjectileName)
         {
             var raw = entity.EntityHandle.Raw;
-            var ball = new NativeSnowball(entity.As<CDecoyProjectile>(), Server.CurrentTime + Config.Lifetime);
+            var ball = new NativeSnowball(entity.As<CHEGrenadeProjectile>(), Server.CurrentTime + Config.Lifetime);
             _balls[raw] = ball;
             _throws++;
             // Track immediately so point-blank contact damage cannot escape conversion.
             Defer(() => { if (_balls.TryGetValue(raw, out var current) && ReferenceEquals(ball, current)) InitializeProjectile(ball); });
             return;
         }
-        if (name is "hostage_entity" or "planted_c4" || (name.StartsWith("weapon_", StringComparison.Ordinal) && name != "weapon_decoy"))
+        if (name is "hostage_entity" or "planted_c4" || (name.StartsWith("weapon_", StringComparison.Ordinal) && name != WeaponName))
         {
             var raw = entity.EntityHandle.Raw;
             Defer(() => { if (entity.IsValid && entity.EntityHandle.Raw == raw) entity.Remove(); });
@@ -251,12 +256,16 @@ public sealed partial class SnowballPlugin : BasePlugin, IPluginConfig<SnowballC
         if (!_players.TryGetValue(player.Slot, out var state)) _players[player.Slot] = state = new(pawn.EntityHandle.Raw);
         var weapons = pawn.WeaponServices?.MyWeapons.Select(h => h.Value).Where(w => w is { IsValid: true }).ToArray() ?? [];
         foreach (var weapon in weapons)
-            if (weapon!.DesignerName != "weapon_decoy") weapon.Remove();
-        if (!weapons.Any(w => w is { IsValid: true, DesignerName: "weapon_decoy" }) && Server.CurrentTime >= state.RefillAt)
+            if (weapon!.DesignerName != WeaponName) weapon.Remove();
+        if (weapons.Any(w => w is { IsValid: true, DesignerName: WeaponName })) state.Equipped = true;
+        // Give once per spawn/loadout, never as a response to grenade_thrown.
+        if (!state.Equipped)
         {
-            var grenade = player.GiveNamedItem<CBaseCSGrenade>("weapon_decoy");
+            var grenade = player.GiveNamedItem<CBaseCSGrenade>(WeaponName);
             if (grenade is { IsValid: true })
             {
+                state.Equipped = true;
+                _weaponsGiven++;
                 // The inventory snapshot above excludes this new carrier. Set
                 // its model before initial replication creates the client HUD model.
                 if (Config.HeldSnowball && _resourcesRegistered) ApplySnowballModel(grenade);
@@ -276,9 +285,8 @@ public sealed partial class SnowballPlugin : BasePlugin, IPluginConfig<SnowballC
                 });
             }
         }
-        foreach (var grenade in weapons.Where(w => w is { IsValid: true, DesignerName: "weapon_decoy" }).Select(w => w!.As<CBaseCSGrenade>()))
+        foreach (var grenade in weapons.Where(w => w is { IsValid: true, DesignerName: WeaponName }).Select(w => w!.As<CBaseCSGrenade>()))
         {
-            if (resetHealth || (!state.RefillPending && grenade.ThrowTime <= 0 && !grenade.PinPulled && Ammo(pawn, grenade) <= 0)) RefillAmmo(pawn, grenade);
             if (Config.HeldSnowball && _resourcesRegistered) ApplySnowballModel(grenade);
         }
         if (resetHealth)
@@ -286,7 +294,6 @@ public sealed partial class SnowballPlugin : BasePlugin, IPluginConfig<SnowballC
             pawn.Health = Config.Health; pawn.MaxHealth = Config.Health; pawn.ArmorValue = 0;
             Utilities.SetStateChanged(pawn, "CBaseEntity", "m_iHealth");
             Utilities.SetStateChanged(pawn, "CCSPlayerPawn", "m_ArmorValue");
-            if (!player.IsBot) player.PrintToChat(" [Snowball] MOUSE1 long throw, MOUSE2 underhand, both for medium. Release to throw; snowballs refill automatically.");
         }
         // Any optional held visual is engine-parented, never teleported at the eye.
     }
@@ -321,76 +328,51 @@ public sealed partial class SnowballPlugin : BasePlugin, IPluginConfig<SnowballC
         return index is { } ammoIndex && pawn.WeaponServices is { } services && ammoIndex < services.Ammo.Length ? services.Ammo[ammoIndex] : 0;
     }
 
-    private bool RefillAmmo(CCSPlayerPawn pawn, CBaseCSGrenade grenade)
+    private void QueueRedraw(CCSPlayerController player)
     {
-        var index = grenade.VData?.PrimaryAmmoType;
-        if (index is not { } ammoIndex || pawn.WeaponServices is not { } services || ammoIndex >= services.Ammo.Length || services.Ammo[ammoIndex] > 0) return false;
-        services.Ammo[ammoIndex] = 1;
-        NativeAPI.SchemaNetworkStateChanged(services.__m_pChainEntity.Handle,
-            (uint)Schema.GetSchemaOffset("CPlayer_WeaponServices", "m_iAmmo"), ammoIndex, uint.MaxValue);
-        grenade.Redraw = true;
-        Utilities.SetStateChanged(grenade, "CBaseCSGrenade", "m_bRedraw");
-        _ammoRefills++;
-        return true;
-    }
-
-    private void QueueRefill(CCSPlayerController player)
-    {
-        if (!player.PawnIsAlive || player.PlayerPawn.Value is not { IsValid: true } pawn || !_players.TryGetValue(player.Slot, out var state)) return;
-        var active = pawn.WeaponServices?.ActiveWeapon.Value;
-        state.SpentWeapon = active is { IsValid: true, DesignerName: "weapon_decoy" } ? active.EntityHandle.Raw : 0;
-        state.RefillAt = Server.CurrentTime + Config.RefillDelay;
-        state.RefillPending = true;
-        var sequence = ++state.RefillSequence;
+        if (!player.PawnIsAlive || player.PlayerPawn.Value is not { IsValid: true } pawn ||
+            !_players.TryGetValue(player.Slot, out var state) ||
+            pawn.WeaponServices?.ActiveWeapon.Value is not { IsValid: true, DesignerName: WeaponName } weapon) return;
+        var grenade = weapon.As<CBaseCSGrenade>();
+        var raw = grenade.EntityHandle.Raw;
         var epoch = _epoch;
-        _refillRequests++;
-        bool Valid() => !_unloaded && epoch == _epoch && player.IsValid && player.PawnIsAlive && player.PlayerPawn.Raw == state.Pawn &&
-            _players.TryGetValue(player.Slot, out var current) && ReferenceEquals(current, state) && current.RefillSequence == sequence;
-        CBaseCSGrenade? Carried() => pawn.WeaponServices?.MyWeapons.Select(h => h.Value)
-            .FirstOrDefault(w => w is { IsValid: true, DesignerName: "weapon_decoy" })?.As<CBaseCSGrenade>();
-        // grenade_thrown occurs inside native weapon code. Wait until it has spent
-        // ammo, then feed native Redraw instead of trusting an empty inventory slot.
-        Server.NextFrame(() =>
+        // Infinite ammo retains the weapon, but CS2's last-weapon auto-switch can
+        // leave it in the spent state. Finish its release before rearming that
+        // same entity; do not give ammo, create a carrier, or switch inventory.
+        Server.RunOnTick(Server.TickCount + 48, () =>
         {
-            if (!Valid()) return;
-            if (Carried() is { } grenade) RefillAmmo(pawn, grenade);
-        });
-        Server.RunOnTick(Server.TickCount + Math.Max(48, (int)Math.Ceiling(Config.RefillDelay / Server.TickInterval)), () =>
-        {
-            if (!Valid()) return;
-            var grenade = Carried();
-            if (grenade != null && (Ammo(pawn, grenade) <= 0 ||
-                (grenade.EntityHandle.Raw == state.SpentWeapon && !grenade.PinPulled && grenade.ThrowTime <= Server.CurrentTime)))
-            {
-                // Deliver a fresh native carrier after the release animation. Merely
-                // keeping the spent weapon in MyWeapons can leave empty viewmodel hands.
-                var ammoIndex = grenade.VData?.PrimaryAmmoType;
-                player.RemoveWeapons(); _refillReplacements++;
-                if (ammoIndex is { } index && pawn.WeaponServices is { } oldServices && index < oldServices.Ammo.Length) oldServices.Ammo[index] = 0;
-                state.RefillAt = Server.CurrentTime + 1;
-                Server.NextFrame(() =>
-                {
-                    if (!Valid()) return;
-                    state.RefillAt = Server.CurrentTime;
-                    state.RefillPending = false;
-                    Equip(player, false);
-                });
-                return;
-            }
-            state.RefillPending = false;
-            Equip(player, false);
-            if (Carried() is { } supplied && pawn.WeaponServices is { } services && services.ActiveWeapon.Value is not { IsValid: true })
-            {
-                services.ActiveWeapon.Raw = supplied.EntityHandle.Raw;
-                NativeAPI.SchemaNetworkStateChanged(services.__m_pChainEntity.Handle,
-                    (uint)Schema.GetSchemaOffset("CPlayer_WeaponServices", "m_hActiveWeapon"), uint.MaxValue, uint.MaxValue);
-            }
+            if (_unloaded || epoch != _epoch || !player.IsValid || !player.PawnIsAlive ||
+                player.PlayerPawn.Raw != state.Pawn || !_players.TryGetValue(player.Slot, out var current) ||
+                !ReferenceEquals(current, state) || !grenade.IsValid || grenade.EntityHandle.Raw != raw ||
+                pawn.WeaponServices?.ActiveWeapon.Raw != raw || Ammo(pawn, grenade) <= 0 ||
+                grenade.PinPulled || grenade.ThrowTime > 0 || (grenade.IsHeldByPlayer && !grenade.Redraw)) return;
+            grenade.IsHeldByPlayer = true;
+            grenade.Redraw = false;
+            grenade.ThrowAnimating = false;
+            grenade.WeaponGameplayAnimState = WeaponGameplayAnimState.WPN_ANIMSTATE_DEPLOY;
+            grenade.WeaponGameplayAnimStateTimestamp = Server.CurrentTime;
+            grenade.DeployTick = Server.TickCount;
+            var readyTick = Server.TickCount + 24;
+            grenade.NextPrimaryAttackTick = readyTick;
+            grenade.NextSecondaryAttackTick = readyTick;
+            Utilities.SetStateChanged(grenade, "CBaseCSGrenade", "m_bIsHeldByPlayer");
+            Utilities.SetStateChanged(grenade, "CBaseCSGrenade", "m_bRedraw");
+            Utilities.SetStateChanged(grenade, "CBaseCSGrenade", "m_bThrowAnimating");
+            Utilities.SetStateChanged(grenade, "CCSWeaponBase", "m_iWeaponGameplayAnimState");
+            Utilities.SetStateChanged(grenade, "CCSWeaponBase", "m_flWeaponGameplayAnimStateTimestamp");
+            Utilities.SetStateChanged(grenade, "CCSWeaponBase", "m_nDeployTick");
+            Utilities.SetStateChanged(grenade, "CBasePlayerWeapon", "m_nNextPrimaryAttackTick");
+            Utilities.SetStateChanged(grenade, "CBasePlayerWeapon", "m_nNextSecondaryAttackTick");
+            _redraws++;
         });
     }
 
     private void Tick()
     {
         if (!_ready || _unloaded) return;
+        // Disabling sv_cheats resets cheat cvars, including infinite ammo.
+        // Keep this mode's required ammo setting active after operator changes.
+        if (InfiniteAmmo() != 1) SetCvar("sv_infinite_ammo", "1");
         var now = Server.CurrentTime;
         TickImpactEffects();
         RestoreProbeFreezes(false);
@@ -405,7 +387,7 @@ public sealed partial class SnowballPlugin : BasePlugin, IPluginConfig<SnowballC
         {
             if (!p.PawnIsAlive || p.PlayerPawn.Value is not { IsValid: true, AbsOrigin: not null } pawn || !_players.TryGetValue(p.Slot, out var state) || state.Pawn != pawn.EntityHandle.Raw) continue;
             var active = pawn.WeaponServices?.ActiveWeapon.Value;
-            if (Config.HeldSnowball && active is { IsValid: true, DesignerName: "weapon_decoy" }) ApplySnowballModel(active);
+            if (Config.HeldSnowball && active is { IsValid: true, DesignerName: WeaponName }) ApplySnowballModel(active);
             UpdateHandAttachment(p, pawn, state, active);
         }
         TickBalls();
@@ -438,16 +420,14 @@ public sealed partial class SnowballPlugin : BasePlugin, IPluginConfig<SnowballC
         grenade.Damage = 1;
         grenade.BounceSound = ""; grenade.ExplosionSound = "";
         ball.Initialized = true;
-        try { PostponeDecoyThink(grenade); }
-        catch (Exception ex) { Logger.LogError(ex, "Could not suppress native decoy callbacks; removing projectile."); Retire(ball); }
+        try { PostponeGrenadeThink(grenade); }
+        catch (Exception ex) { Logger.LogError(ex, "Could not suppress native HE fuse callbacks; removing projectile."); Retire(ball); }
     }
 
-    private static void PostponeDecoyThink(CDecoyProjectile grenade)
+    private static void PostponeGrenadeThink(CHEGrenadeProjectile grenade)
     {
         grenade.DetonateTime = Server.CurrentTime + 3600;
-        grenade.ExpireTime = Server.CurrentTime + 3600;
-        grenade.ShotsRemaining = 0;
-        grenade.DecoyShotTick = Server.TickCount + 1024;
+        grenade.WarnAITime = Server.CurrentTime + 3600;
         grenade.NextThinkTick = Server.TickCount + 16;
         // CS2 also schedules native grenade callbacks in named contexts. Schema
         // supplies the inline stride; the CSS vector indexer only handles CHandle.
@@ -476,15 +456,15 @@ public sealed partial class SnowballPlugin : BasePlugin, IPluginConfig<SnowballC
             { Retire(ball); continue; }
             if (ball.Entity.Bounces > 0 || ball.Entity.TicksAtZeroVelocity > 1)
             { _walls++; PlaySnowballImpact(ball); Retire(ball); continue; }
-            try { PostponeDecoyThink(ball.Entity); }
-            catch (Exception ex) { Logger.LogError(ex, "Could not suppress native decoy callbacks; removing projectile."); Retire(ball); }
+            try { PostponeGrenadeThink(ball.Entity); }
+            catch (Exception ex) { Logger.LogError(ex, "Could not suppress native HE fuse callbacks; removing projectile."); Retire(ball); }
         }
     }
 
     private HookResult BeforeDamage(CCSPlayerPawn victim, CTakeDamageInfo info)
     {
         if (!_ready) return HookResult.Continue;
-        if (info.Inflictor.Value is { IsValid: true, DesignerName: "decoy_projectile" } inflictor)
+        if (info.Inflictor.Value is { IsValid: true, DesignerName: ProjectileName } inflictor)
         {
             if (!_balls.TryGetValue(inflictor.EntityHandle.Raw, out var ball) || ball.Consumed)
             { info.Damage = 0; return HookResult.Handled; }
@@ -589,7 +569,10 @@ public sealed partial class SnowballPlugin : BasePlugin, IPluginConfig<SnowballC
         _weaponModels.Clear();
         _balls.Clear(); _players.Clear(); _nextHousekeeping = 0;
     }
-    private string Status() => $"Snowball {ModuleVersion}: map={Server.MapName}; ready={_ready}; resources={_resourcesRegistered}; live={_live}; round={_round}; projectiles={_balls.Count}; throws={_throws}; hits={_hits}; walls={_walls}; friendlyBlocks={_friendlyBlocks}; damage={Config.Damage}; refillRequests={_refillRequests}; ammoRefills={_ammoRefills}; replacements={_refillReplacements}; effects=[{ImpactDiagnostics}]; sounds=[{SoundDiagnostics}]; lastHit=[{_lastHit}]; lastDeath=[{_lastDeath}]; selfTest=[{_lastSelfTest}]";
+#pragma warning disable CS0618 // Read the live native ConVar, as in SetCvar.
+    private static int InfiniteAmmo() => ConVar.Find("sv_infinite_ammo")?.GetPrimitiveValue<int>() ?? 0;
+#pragma warning restore CS0618
+    private string Status() => $"Snowball {ModuleVersion}: map={Server.MapName}; ready={_ready}; resources={_resourcesRegistered}; live={_live}; round={_round}; projectiles={_balls.Count}; throws={_throws}; hits={_hits}; walls={_walls}; friendlyBlocks={_friendlyBlocks}; damage={Config.Damage}; weapon={WeaponName}; infiniteAmmo={InfiniteAmmo()}; weaponsGiven={_weaponsGiven}; releases={_nativeReleases}; redraws={_redraws}; effects=[{ImpactDiagnostics}]; sounds=[{SoundDiagnostics}]; lastHit=[{_lastHit}]; lastDeath=[{_lastDeath}]; selfTest=[{_lastSelfTest}]";
     private static bool Admin(CCSPlayerController? player, CommandInfo command)
     {
         if (player == null || AdminManager.PlayerHasPermissions(player, "@css/root")) return true;
@@ -606,9 +589,9 @@ public sealed partial class SnowballPlugin : BasePlugin, IPluginConfig<SnowballC
             var inventory = string.Join(",", currentPawn?.WeaponServices?.MyWeapons.Select(h => h.Value).Where(w => w is { IsValid: true }).Select(w => w!.DesignerName) ?? []);
             var activeName = currentPawn?.WeaponServices?.ActiveWeapon.Value is { IsValid: true } active ? active.DesignerName : "none";
             var activeWeapon = currentPawn?.WeaponServices?.ActiveWeapon.Value;
-            var grenade = activeWeapon is { IsValid: true, DesignerName: "weapon_decoy" } ? activeWeapon.As<CBaseCSGrenade>() : null;
+            var grenade = activeWeapon is { IsValid: true, DesignerName: WeaponName } ? activeWeapon.As<CBaseCSGrenade>() : null;
             var modelNameNow = activeWeapon?.CBodyComponent?.SceneNode?.GetSkeletonInstance().ModelState.ModelName ?? "none";
-            command.ReplyToCommand($"PLAYER slot={current.Slot} userId={current.UserId} team={current.TeamNum} hp={currentPawn?.Health ?? 0} alive={current.PawnIsAlive} bot={current.IsBot} active={activeName} inventory=[{inventory}] model={modelNameNow} scale={activeWeapon?.CBodyComponent?.SceneNode?.Scale:F4} ammo={(grenade != null && currentPawn != null ? Ammo(currentPawn, grenade) : -1)} held={grenade?.IsHeldByPlayer} redraw={grenade?.Redraw} throwTime={grenade?.ThrowTime:F3} hand=[{(_players.TryGetValue(current.Slot, out var handState) ? handState.HandStatus : "none")}]");
+            command.ReplyToCommand($"PLAYER slot={current.Slot} userId={current.UserId} team={current.TeamNum} hp={currentPawn?.Health ?? 0} alive={current.PawnIsAlive} bot={current.IsBot} active={activeName} weaponHandle={activeWeapon?.EntityHandle.Raw ?? 0} inventory=[{inventory}] model={modelNameNow} scale={activeWeapon?.CBodyComponent?.SceneNode?.Scale:F4} ammo={(grenade != null && currentPawn != null ? Ammo(currentPawn, grenade) : -1)} held={grenade?.IsHeldByPlayer} redraw={grenade?.Redraw} throwTime={grenade?.ThrowTime:F3} hand=[{(_players.TryGetValue(current.Slot, out var handState) ? handState.HandStatus : "none")}]");
         }
         if (!_ready || !_resourcesRegistered) { command.ReplyToCommand("FAIL: load/reload the current map with Snowball enabled first."); return; }
         var p = Players().FirstOrDefault(p => p.PawnIsAlive && p.PlayerPawn.Value?.AbsOrigin != null);
@@ -656,15 +639,15 @@ public sealed partial class SnowballPlugin : BasePlugin, IPluginConfig<SnowballC
                 SpawnProbeGrenade(attacker, a, direction * 750);
             });
         }
-        command.ReplyToCommand($"PROBE queued {count} native decoy projectile(s), attacker={source} victim={target}; query css_snowball_status after impact.");
+        command.ReplyToCommand($"PROBE queued {count} native HE snowball projectile(s), attacker={source} victim={target}; query css_snowball_status after impact.");
     }
 
     private void SpawnProbeGrenade(CCSPlayerController owner, Vec3 origin, Vec3 velocity)
     {
         if (owner.PlayerPawn.Value is not { IsValid: true } pawn) return;
-        var grenade = Utilities.CreateEntityByName<CDecoyProjectile>("decoy_projectile") ?? throw new InvalidOperationException("Could not create native decoy projectile.");
+        var grenade = Utilities.CreateEntityByName<CHEGrenadeProjectile>(ProjectileName) ?? throw new InvalidOperationException("Could not create native HE snowball projectile.");
         grenade.DispatchSpawn();
-        grenade.ItemIndex = 47;
+        grenade.ItemIndex = 44; // HE grenade item definition, including diagnostic kill attribution.
         grenade.Thrower.Raw = pawn.EntityHandle.Raw; grenade.OriginalThrower.Raw = pawn.EntityHandle.Raw;
         grenade.OwnerEntity.Raw = pawn.EntityHandle.Raw; grenade.TeamNum = owner.TeamNum;
         grenade.InitialPosition.X = origin.X; grenade.InitialPosition.Y = origin.Y; grenade.InitialPosition.Z = origin.Z;

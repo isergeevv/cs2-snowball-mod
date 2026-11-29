@@ -2,16 +2,18 @@
 
 A CounterStrikeSharp plugin for round-based snowball elimination in Counter-Strike 2.
 
-- Players carry replenishing snowballs, with no firearms or knife.
+- Players carry an HE-based snowball with native infinite ammo, with no firearms or knife.
 - Each enemy hit deals 50 damage by default; two hits eliminate a player at 100 HP.
 - The last team alive wins. Eliminated players wait for the next round; timeouts are draws.
 - Bombs, hostage objectives, buying, and friendly fire are disabled by default.
 - Impacts produce a short snow/dust burst and a quiet impact sound.
 - The Workshop asset pack supplies the held snowball, snowball HUD icon, and silent grenade-handling events.
 
-Hold and release **Mouse 1** for a long throw, **Mouse 2** for an underhand throw, or **both buttons** for a medium throw. Snowballs refill automatically. Native grenade animations determine when the next throw can begin.
+Hold and release **Mouse 1** for a long throw, **Mouse 2** for an underhand throw, or **both buttons** for a medium throw. The same grenade stays in the inventory after each throw; the plugin does not remove and give another one. Native grenade animations determine when the next throw can begin. The HE fuse and blast damage are disabled: only direct snowball hits deal damage.
 
-The plugin works independently of map names and coordinates. Use a map with normal T/CT spawn points and standard round rules. Maps with their own scripted game modes may conflict. Live testing used [Cobblestone Christmas](https://steamcommunity.com/sharedfiles/filedetails/?id=3367620187); every Workshop map has not been tested.
+Throw instructions stay in this README; the plugin does not post automatic chat tips on spawn or at round start. Grenade radio is disabled by the mode.
+
+The plugin works independently of map names and coordinates. Use a map with normal T/CT spawn points and standard round rules. Maps with their own scripted game modes may conflict. The current server uses Valve's official Cobblestone (`de_cbble`); earlier client testing used [Cobblestone Christmas](https://steamcommunity.com/sharedfiles/filedetails/?id=3367620187). Every Workshop map has not been tested.
 
 ## Requirements
 
@@ -20,7 +22,7 @@ The plugin works independently of map names and coordinates. Use a map with norm
 - The [.NET 10 SDK](https://dotnet.microsoft.com/en-us/download/dotnet/10.0) on the machine used to build the plugin.
 - [MultiAddonManager](https://github.com/Source2ZE/MultiAddonManager#installation) on the server for automatic delivery of the custom assets.
 
-Snowball 1.4.5 was tested with CounterStrikeSharp 1.0.380, MultiAddonManager 1.7.4, and CS2 build 14201. CS2 updates can require corresponding framework updates. Use the API files from the CounterStrikeSharp installation you will run on the server.
+Snowball 1.5.0 was tested with CounterStrikeSharp 1.0.380, MultiAddonManager 1.7.4, and CS2 build 14201. CS2 updates can require corresponding framework updates. Use the API files from the CounterStrikeSharp installation you will run on the server.
 
 This repository contains plugin source, mod configuration, and build metadata. Build output, asset binaries, deployment scripts, credentials, and server installations are not included. The assets are distributed through Workshop.
 
@@ -84,13 +86,15 @@ exec multiaddonmanager/multiaddonmanager.cfg
 
 [Snowball — Server Assets, item 3847728088](https://steamcommunity.com/sharedfiles/filedetails/?id=3847728088) is an **unlisted asset pack**, separate from the playable map. `mm_extra_addons` makes the pack available to both server and clients. MultiAddonManager may reload the current map after a download to register its resources.
 
+The approved HE revision for 1.5.0 is 60,145 bytes with SHA-256 `27dd0e24d52d4834ad048cd823cd6b2e37c453e3001b6212c6c75eb4783f1465`. The server's Workshop download was verified against this hash.
+
 Select the playable map through your normal server startup settings. For the tested competitive-mode setup, append these arguments to your existing dedicated-server launch command:
 
 ```text
-+game_type 0 +game_mode 1 +host_workshop_map 3367620187 +exec snowball_server.cfg
++game_type 0 +game_mode 1 +map de_cbble +exec snowball_server.cfg
 ```
 
-For another Workshop map, replace `3367620187` with its ID. For an official map, use `+map <map_name>` in place of `+host_workshop_map ...`. Keep `3847728088` in the asset-loader configuration. Preserve your server's existing port and authentication settings.
+For another official map, replace `de_cbble` with its map name. For a Workshop map, replace `+map de_cbble` with `+host_workshop_map <workshop_id>`; Cobblestone Christmas uses ID `3367620187`. Keep `3847728088` in the asset-loader configuration. Preserve your server's existing port and authentication settings.
 
 ### 3. Configure the plugin
 
@@ -106,7 +110,6 @@ Merge these values into that generated file, preserving any generated version fi
 {
   "Damage": 50,
   "Health": 100,
-  "RefillDelay": 0.35,
   "Radius": 3,
   "Lifetime": 5,
   "RoundSeconds": 120,
@@ -142,11 +145,12 @@ css_snowball_selftest
 mp_give_player_c4
 mp_respawn_on_death_t
 mp_respawn_on_death_ct
+sv_infinite_ammo
 ```
 
-Check that CounterStrikeSharp and MultiAddonManager are loaded, Snowball reports `ready=True` and `resources=True`, and the asset list contains `3847728088`. With a player alive, the self-test should show only `weapon_decoy`, the custom snowball model, and `objectives=True`/`bombTargetsDisabled=True` (both mean objectives are disabled). C4 and both respawn cvars should be false.
+Check that CounterStrikeSharp and MultiAddonManager are loaded, Snowball reports `ready=True` and `resources=True`, and the asset list contains `3847728088`. With a player alive, the self-test should show only `weapon_hegrenade`, the custom snowball model, and `objectives=True`/`bombTargetsDisabled=True` (both mean objectives are disabled). C4 and both respawn cvars should be false; `sv_infinite_ammo` should be `1`.
 
-Throw once with each mouse button. The held snowball and HUD icon should return automatically, with a brief particle burst on contact. Check that throw/refill counters increase and effect `failures` remains zero. With default settings, two direct enemy hits should reduce health from 100 to 50 to 0, and the eliminated player should wait for the next round.
+Throw repeatedly with each mouse button. The held snowball should redraw automatically, with a brief particle burst on contact. Within the same life, check that `weaponHandle` stays unchanged and `ammo=1`, while `releases` and `throws` increase without additional `weaponsGiven`. Effect `failures` should remain zero. With default settings, two direct enemy hits should reduce health from 100 to 50 to 0, and the eliminated player should wait for the next round.
 
 ## Configuration reference
 
@@ -158,7 +162,6 @@ Gameplay values are read from `Snowball.json`. Invalid values prevent configurat
 | `Health` | `100` | Health at spawn/round start; integer 1–500. |
 | `RoundSeconds` | `120` | Live round duration before a draw; integer 15–1800. |
 | `FriendlyFire` | `false` | Whether snowballs can damage teammates. |
-| `RefillDelay` | `0.35` | Refill recovery delay in seconds; 0.1–5. Ammo is replenished on the next frame; spent-carrier replacement waits at least 48 ticks. This is not the throw animation duration. |
 | `Radius` | `3` | Projectile visual radius in game units; 1–8. Native grenade physics/collision remain in use. |
 | `Lifetime` | `5` | Maximum projectile lifetime in seconds; 0.5–15. Contact consumes it sooner. |
 | `MaximumProjectiles` | `128` | Maximum tracked projectiles; integer 1–512. |
@@ -173,7 +176,7 @@ Gameplay values are read from `Snowball.json`. Invalid values prevent configurat
 
 Use `cfg/snowball_server.cfg` for hostname, bot count, warmup, freeze time, and match length. The plugin reapplies its snowball-only inventory, objective restrictions, respawn rules, friendly-fire setting, and round timer. Configure friendly fire and round duration in JSON so the values agree with the mode.
 
-The custom held model has a nominal radius of 1.6 game units at scale 1. Thrown projectiles use CS2's stock snow model. The HUD icon is replaced, but its text label remains **Decoy Grenade** because the mode uses a native decoy carrier. The sound pack also silences selected shared grenade/gear handling events while mounted; impact sounds remain enabled.
+The custom held model has a nominal radius of 1.6 game units at scale 1. Thrown projectiles use CS2's stock snow model. The HUD icon is replaced, but its text label remains **HE Grenade** because the mode uses a native HE carrier. The sound pack also silences selected shared grenade/gear handling events while mounted; impact sounds remain enabled.
 
 ## Diagnostics and troubleshooting
 
@@ -181,7 +184,7 @@ The custom held model has a nominal radius of 1.6 game units at scale 1. Thrown 
 
 | Command | Purpose |
 | --- | --- |
-| `css_snowball_status` | Read readiness, throw/refill counters, effect failures, and latest hit/death. |
+| `css_snowball_status` | Read readiness, infinite-ammo state, throw/release and weapon-grant counters, effect failures, and latest hit/death. |
 | `css_snowball_selftest` | Check inventories, model spawning, ground traces, and disabled objectives. Requires an alive player for the model/trace checks. |
 | `css_snowball_impacttest <aliveSlot>` | Show one impact effect in front of that player after two seconds. |
 | `css_snowball_testlane <attackerBotSlot> <targetBotSlot>` | Position two bots for a controlled contact test. |
@@ -192,13 +195,17 @@ The custom held model has a nominal radius of 1.6 game units at scale 1. Thrown 
 - **Build cannot find the API:** point `CssApiPath` at the directory containing both required DLLs, using an absolute path.
 - **`meta` or `css_plugins` is unknown:** check the framework installation and restart. Follow the [CounterStrikeSharp troubleshooting guide](https://docs.cssharp.dev/docs/guides/getting-started.html#troubleshooting).
 - **`resources=False`:** restart with Snowball installed, or reload the current map after a plugin reload.
-- **Invisible, stock, or oversized held model / wrong HUD icon:** check the Workshop download and mounted search paths, then verify the custom `HeldModel`, scale `1.0`, and attachment mode `0`. Restart the server and reconnect the client after correcting them.
-- **Decoy audio or grenade radio remains:** verify `CustomHandlingSounds=true`, the pack mounted on both sides, and `sv_ignoregrenaderadio 1`. The loader must mount the pack on the server as well as the client.
-- **Refill or elimination behaves incorrectly:** check for conflicting gameplay plugins and use `sv_infinite_ammo 0` when testing the plugin's own refill behavior. Snowball disables respawns and removes weapons other than its decoy carrier.
+- **Invisible, stock, or oversized held model / wrong HUD icon:** check the Workshop download and mounted search paths, then verify the custom `HeldModel`, scale `1.0`, and attachment mode `0`. After an asset update, fully quit and relaunch CS2 before reconnecting so cached assets can refresh. Restart the server if its configuration changed.
+- **HE audio or grenade radio remains:** verify `CustomHandlingSounds=true`, the updated pack mounted on both sides, and `sv_ignoregrenaderadio 1`. The loader must mount the pack on the server as well as the client. Fully quit and relaunch CS2 after updating the pack if old handling sounds persist.
+- **Infinite ammo or elimination behaves incorrectly:** check for conflicting gameplay plugins and confirm `sv_infinite_ammo 1`. Snowball maintains this setting during play, including after an operator disables cheats. It also disables respawns and removes weapons other than its HE carrier.
 - **No bots appear:** the supplied configuration sets `bot_quota 0`. Add bots through the server console when needed for testing.
 
 ## Updating
 
 Stop the server, publish the new source against the server's CounterStrikeSharp API, and replace the files in `addons/counterstrikesharp/plugins/Snowball/`. Preserve your installed `Snowball.json`, server settings, and MultiAddonManager configuration. Restart and repeat the verification commands above.
 
-Version 1.4.5 was checked with native bot damage/elimination tests and real client throws. Verification covered 50-damage hits, kill attribution, round transitions, no C4, automatic refill, hand/HUD rendering, impact particles, and automatic Workshop delivery. Handling-sound replacement was verified through the engine's selected sound events.
+When upgrading from 1.4.x, replace `cfg/snowball_server.cfg` or add `sv_infinite_ammo 1`, remove the obsolete `RefillDelay` JSON setting, and update the asset pack on both server and client. Version 1.5.0 uses an HE-compatible hand skeleton, HUD icon alias, and silent HE handling events.
+
+Version 1.5.0 was checked on Cobblestone Christmas with native bot damage/elimination tests and real client overhand, underhand, and medium throws. Verification covered 50-damage hits, HE kill attribution, round transitions, no C4, retention of the same weapon and ammo across throws, hand/HUD rendering, impact effects, and suppression of the HE fuse. The engine's sound history confirmed silent HE handling and preserved snow impact audio.
+
+After Workshop approval, the server and normal client downloaded the exact HE asset revision and the server switched to official `de_cbble`. Server-side bot damage/elimination, no-C4, effect cleanup, and infinite-ammo setting checks passed there too. The normal client displayed the held snowball and HUD icon; the player confirmed that the HUD icon and handling sounds worked after relaunching CS2. Live server diagnostics also recorded repeated native releases and redraws.

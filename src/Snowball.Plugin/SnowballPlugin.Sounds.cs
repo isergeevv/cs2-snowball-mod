@@ -9,20 +9,22 @@ public sealed partial class SnowballPlugin
 {
     // Source 2 sound-event IDs use lowercase MurmurHash2 with the SRC2 seed.
     // The stock game_sounds_weapons resource supplies these event names.
-    private static readonly HashSet<string> DecoySoundNames = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly HashSet<string> HESoundNames = new(StringComparer.OrdinalIgnoreCase)
     {
-        "Decoy.PullPin_Grenade", "Decoy.PullPin_Grenade_Start", "Decoy.Draw",
-        "Decoy.PullPin", "Decoy.Inspect", "Decoy.Inspect01.Ring",
-        "Decoy.Inspect02.Squeeze", "Decoy.Inspect02.Spins", "Decoy.Inspect02.Ring",
-        "Radio.Decoy"
+        "HEGrenade.PullPin_Grenade", "HEGrenade.PullPin_Grenade_Start", "HEGrenade.Draw",
+        "HEGrenade.PullPin",
+        "HEGrenade.Draw.Ring", "HEGrenade.Inspect01.Handles", "HEGrenade.Inspect02.Catch",
+        "HEGrenade.Inspect02.Toss1", "HEGrenade.Inspect02.Toss2",
+        "Radio.FireInTheHole"
     };
-    private static readonly HashSet<uint> DecoySoundHashes = DecoySoundNames.Select(SoundEventHash).ToHashSet();
+    private static readonly HashSet<uint> HESoundHashes = HESoundNames.Select(SoundEventHash).ToHashSet();
     private static readonly HashSet<string> GrenadeGearNames = new(StringComparer.OrdinalIgnoreCase)
     {
-        "Grenade.Throw.Gear", "Grenade.PullPin.Gear", "BaseGrenade.JumpThrow"
+        "Grenade.Throw.Gear", "Grenade.ThrowUnder.Gear", "Grenade.PullPin.Gear",
+        "Grenade.PreThrow.Gear", "Draw.Gear", "BaseGrenade.JumpThrow"
     };
     private static readonly HashSet<uint> GrenadeGearHashes = GrenadeGearNames.Select(SoundEventHash).ToHashSet();
-    private static readonly uint DecoyThrowHash = SoundEventHash("Decoy.Throw");
+    private static readonly uint HEThrowHash = SoundEventHash("HEGrenade.Throw");
     private static readonly uint SnowballThrowHash = SoundEventHash("Snowball.Throw");
     private static readonly uint SnowballImpactHash = SoundEventHash("Snowball.Impact");
     private static readonly HashSet<uint> SnowballSoundHashes = new()
@@ -46,12 +48,12 @@ public sealed partial class SnowballPlugin
             if (SnowballSoundHashes.Contains(hash)) return HookResult.Continue;
             var index = message.HasField("source_entity_index") ? message.ReadInt("source_entity_index") : -1;
             var (controlled, projectile) = SnowballSoundSource(index);
-            if (hash == DecoyThrowHash && controlled)
+            if (hash == HEThrowHash && controlled)
             {
                 _soundsSuppressed++;
                 return HookResult.Handled;
             }
-            if (projectile || (controlled && (DecoySoundHashes.Contains(hash) || GrenadeGearHashes.Contains(hash))))
+            if (projectile || (controlled && (HESoundHashes.Contains(hash) || GrenadeGearHashes.Contains(hash))))
             {
                 _soundsSuppressed++;
                 return HookResult.Handled;
@@ -65,12 +67,12 @@ public sealed partial class SnowballPlugin
             if (sound.StartsWith("Snowball.", StringComparison.OrdinalIgnoreCase)) return HookResult.Continue;
             var index = message.HasField("entidx") ? message.ReadInt("entidx") : -1;
             var (controlled, projectile) = SnowballSoundSource(index);
-            if (controlled && sound.Equals("Decoy.Throw", StringComparison.OrdinalIgnoreCase))
+            if (controlled && sound.Equals("HEGrenade.Throw", StringComparison.OrdinalIgnoreCase))
             {
                 _soundsSuppressed++;
                 return HookResult.Handled;
             }
-            if (projectile || (controlled && (DecoySoundNames.Contains(sound) || GrenadeGearNames.Contains(sound))))
+            if (projectile || (controlled && (HESoundNames.Contains(sound) || GrenadeGearNames.Contains(sound))))
             {
                 _soundsSuppressed++;
                 return HookResult.Handled;
@@ -84,8 +86,8 @@ public sealed partial class SnowballPlugin
         if (index < 0 || index >= 32768) return (false, false);
         var source = Utilities.GetEntityFromIndex<CBaseEntity>(index);
         if (source is not { IsValid: true }) return (false, false);
-        if (source.DesignerName == "decoy_projectile") return (true, true);
-        if (source.DesignerName == "weapon_decoy") return (true, false);
+        if (source.DesignerName == ProjectileName) return (true, true);
+        if (source.DesignerName == WeaponName) return (true, false);
         if (source.DesignerName != "player") return (false, false);
         return (_players.Values.Any(state => state.Pawn == source.EntityHandle.Raw), false);
     }

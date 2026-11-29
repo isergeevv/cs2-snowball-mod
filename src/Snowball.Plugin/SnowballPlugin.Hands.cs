@@ -15,7 +15,7 @@ public sealed partial class SnowballPlugin
 
     private void UpdateHandAttachment(CCSPlayerController player, CCSPlayerPawn pawn, PlayerState state, CBasePlayerWeapon? active)
     {
-        if (!Config.HeldSnowball || Config.HeldAttachmentMode == 0 || active is not { IsValid: true, DesignerName: "weapon_decoy" })
+        if (!Config.HeldSnowball || Config.HeldAttachmentMode == 0 || active is not { IsValid: true, DesignerName: WeaponName })
         {
             Remove(state.Held); state.Held = null; state.HeldWeapon = 0; state.HandStatus = "disabled/no active snowball";
             return;
@@ -106,7 +106,7 @@ public sealed partial class SnowballPlugin
         Config.HeldModelScale = scale;
         _handRevision++;
         foreach (var p in Players())
-            if (p.PlayerPawn.Value?.WeaponServices?.ActiveWeapon.Value is { IsValid: true, DesignerName: "weapon_decoy" } weapon) ApplySnowballModel(weapon);
+            if (p.PlayerPawn.Value?.WeaponServices?.ActiveWeapon.Value is { IsValid: true, DesignerName: WeaponName } weapon) ApplySnowballModel(weapon);
         command.ReplyToCommand($"HELD MODEL scale={scale}; child scale={Config.HeldAttachmentScale}; projectile radius={Config.Radius}. Changes last until reload.");
     }
 }
